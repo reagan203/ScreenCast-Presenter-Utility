@@ -201,6 +201,8 @@ MF_SOURCE_READER_FLAG
 MFTranscodeContainerType_MPEG4
 SetWindowTheme
 SetForegroundWindow
+AttachThreadInput
+BringWindowToTop
 ShowWindow
 
 // Modern look: Mica/acrylic backdrops, alpha-correct painting on them, "animation effects" setting

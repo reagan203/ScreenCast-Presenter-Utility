@@ -36,6 +36,14 @@ internal static partial class BrowserTab
     public static bool SamePage(string? chosen, string? now) =>
         Normalize(chosen) is { Length: > 0 } a && string.Equals(a, Normalize(now), StringComparison.Ordinal);
 
+    /// <summary>
+    /// The address bar shows the address it showed for the page chosen: the same page, whatever its
+    /// title says now (a web app shows a short title while it reloads). Both as the address bar
+    /// shows them ("example.com/reports?id=4#totals"); an empty address bar (a new tab) is never a match.
+    /// </summary>
+    public static bool SameAddress(string? chosen, string? now) =>
+        chosen?.Trim() is { Length: > 0 } a && string.Equals(a, now?.Trim(), StringComparison.Ordinal);
+
     [GeneratedRegex(@"^(\(\d+\+?\)|\[\d+\+?\]|[•●*]+)\s*")]
     private static partial Regex Counter();
 

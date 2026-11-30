@@ -299,6 +299,7 @@ internal sealed partial class ScpApp
             _sentSpotlight = null;
         }
         ApplyMarksChange();
+        PresenterToolsChanged(); // Focus on the bar lights up
         Message(on ? "Spotlight on: the TV is dimmed except around your mouse." : "Spotlight off.", BadgeDot.Accent,
             Button(on ? "Turn it off" : "Turn it on", () => SetSpotlight(!on), primary: false));
         _tray.Refresh();

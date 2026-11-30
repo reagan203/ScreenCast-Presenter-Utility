@@ -224,8 +224,12 @@ internal sealed class SessionController : IDisposable
     /// <summary>Back on the chosen page (or the presenter chose to show the new one): fade the picture back in.</summary>
     public Task ComeBackAsync() => ComeBackAsync(HoldReason.OtherPage);
 
-    /// <summary>One reason to hold the picture black is gone; it fades back in if no other is left.</summary>
-    public async Task ComeBackAsync(HoldReason reason)
+    /// <summary>
+    /// One reason to hold the picture black is gone; it fades back in if no other is left.
+    /// <paramref name="fade"/> false: back at once, for a cut that should hardly be seen (the
+    /// browser's page was only reloading, FR-24a).
+    /// </summary>
+    public async Task ComeBackAsync(HoldReason reason, bool fade = true)
     {
         await _gate.WaitAsync();
         try
@@ -233,7 +237,15 @@ internal sealed class SessionController : IDisposable
             // Checked again now: whatever held it may have come back while this waited (a never-show app reopened).
             if (Source is { } source && HoldCheck?.Invoke(source) == reason) return;
             if (!_holds.Remove(reason)) return;
-            if (_engine is not null && !HidesWhenMinimized && !IsBlanked && !IsHeld) await FadeAsync(TargetOpacity, SwitchFadeIn);
+            if (_engine is { } engine && !HidesWhenMinimized && !IsBlanked && !IsHeld)
+            {
+                if (fade) await FadeAsync(TargetOpacity, SwitchFadeIn);
+                else
+                {
+                    _opacity = TargetOpacity;
+                    engine.SetOpacity(_opacity);
+                }
+            }
             SetState(State);
         }
         catch (Exception ex)
@@ -302,6 +314,13 @@ internal sealed class SessionController : IDisposable
             return;
         }
 
+        // The same thing moving to another screen or window, or its window rebuilt: a blank TV stays
+        // blank, with its words (a countdown keeps counting), and a frozen one never goes live. The
+        // frozen picture can't move with it, so it's blank there instead, and the presenter is told.
+        bool moving = State == SessionState.Presenting && _engine is not null && source.IsSameSource(Source);
+        bool keepBlank = moving && IsBlanked, frozenMoving = moving && IsFrozen;
+        string? keptWords = keepBlank ? _idleMessage : null;
+
         try
         {
             await FadeAsync(0, SwitchFadeOut);
@@ -314,13 +333,19 @@ internal sealed class SessionController : IDisposable
                 OpenOutput(placement);
             }
             IOutputSurface output = _output!;
-            await HideIdleMessageAsync();
-            IsBlanked = false;
+            if (keptWords is null) await HideIdleMessageAsync();
+            IsBlanked = keepBlank || frozenMoving;
 
             (ICaptureEngine engine, ISourceWatcher watcher) = await StartEngineAsync(source, output);
             if (previous is not null && !previous.IsSameSource(source)) PreviousSource = previous;
             Source = source;
             Attach(engine, watcher);
+            if (keptWords is not null)
+            {
+                _idleMessage = keptWords;
+                output.SetIdleMessage(keptWords);
+                engine.SetIdleMessage(keptWords, 1);
+            }
             UpdatePrivatePreview();
             UpdateContentShape(); // before it's seen: a floating window takes the source's shape
             // Checked just before it can be seen: a reason to keep it black starts it held.
@@ -333,6 +358,7 @@ internal sealed class SessionController : IDisposable
                 Message?.Invoke(this, $"“{source.Title}” is minimised. Restore it to show it.");
             else
                 await FadeAsync(TargetOpacity, sameOutput ? SwitchFadeIn : FirstFadeIn);
+            if (frozenMoving) FrozenPictureLost?.Invoke(this, "The frozen picture couldn't move with it, so the TV is blank instead. Show it live when you're ready.");
         }
         catch (Exception ex)
         {
@@ -580,6 +606,7 @@ internal sealed class SessionController : IDisposable
 
     private async Task UnblankCoreAsync()
     {
+        BeforeGoingLive?.Invoke(); // a browser on another tab by now shows that tab
         await HideIdleMessageAsync();
         IsBlanked = false;
         if (_engine is not null && !HidesWhenMinimized) await FadeAsync(TargetOpacity, BlankFade);
@@ -587,11 +614,38 @@ internal sealed class SessionController : IDisposable
     }
 
     /// <summary>
+    /// The frozen picture was lost, so the TV went blank rather than live (the output moved to
+    /// another screen, or showing it had to restart): the text says which. The presenter may be
+    /// working privately, so it never goes live by itself.
+    /// </summary>
+    public event EventHandler<string>? FrozenPictureLost;
+
+    /// <summary>
+    /// Asked just before a frozen or blank picture goes live, with the gate held: a browser that
+    /// moved to another tab meanwhile shows that tab now (the presenter's choice, rev 12), which
+    /// <see cref="DropPageHold"/> allows before a single frame is seen.
+    /// </summary>
+    public Action? BeforeGoingLive { get; set; }
+
+    /// <summary>
+    /// Only from <see cref="BeforeGoingLive"/> (the gate is held): the browser's new page is the one
+    /// shown now, so it isn't held black; the picture going live brings it up.
+    /// </summary>
+    public void DropPageHold()
+    {
+        if (_holds.Remove(HoldReason.OtherPage)) SetState(State);
+    }
+
+    /// <summary>
     /// Freeze / go live (FR-20). The WGC engine just stops taking frames. A DWM-shown window is
     /// handed over to a WGC engine that freezes on its first frame, drawn underneath the DWM
     /// thumbnail; removing the thumbnail then reveals the identical, frozen picture — no flicker.
     /// </summary>
-    public async Task ToggleFreezeAsync()
+    /// <returns>
+    /// Why it couldn't be frozen when something is showing (the TV is still live: the app says so
+    /// until it's read), or null.
+    /// </returns>
+    public async Task<string?> ToggleFreezeAsync()
     {
         await _gate.WaitAsync();
         try
@@ -599,23 +653,25 @@ internal sealed class SessionController : IDisposable
             if (State != SessionState.Presenting || _engine is null || Source is not { } source || _output is not { IsAlive: true } output)
             {
                 Message?.Invoke(this, "Nothing is being shown right now.");
-                return;
+                return null;
             }
 
             if (_engine.SupportsFreeze)
             {
-                IsFrozen = !IsFrozen;
-                _engine.SetFrozen(IsFrozen);
+                bool freeze = !IsFrozen;
+                if (!freeze) BeforeGoingLive?.Invoke();
+                IsFrozen = freeze;
+                _engine.SetFrozen(freeze);
+                // Black while frozen (another page then) and shown now: it comes up live.
+                if (!freeze && !HidesWhenMinimized && Math.Abs(_opacity - TargetOpacity) > 0.001) await FadeAsync(TargetOpacity, SwitchFadeIn);
                 SetState(State);
-                return;
+                return null;
             }
             if (IsSourceMinimized)
-            {
-                Message?.Invoke(this, "Restore the window first: there's no picture to freeze while it's minimised.");
-                return;
-            }
+                return "There's no picture to freeze while it's minimised, so it isn't frozen: it shows live when you restore it.";
 
             // Hand over from DWM to a frozen WGC engine.
+            const string couldnt = "Couldn't freeze this window, so the TV still shows what you do.";
             ICaptureEngine frozen = _platform.CreateEngine(source, startFrozen: true);
             try
             {
@@ -625,14 +681,12 @@ internal sealed class SessionController : IDisposable
             {
                 frozen.Dispose();
                 Debug.WriteLine(ex);
-                Message?.Invoke(this, "Couldn't freeze this window.");
-                return;
+                return couldnt;
             }
             if (!HideParts(frozen, source))
             {
                 frozen.Dispose();
-                Message?.Invoke(this, "Couldn't freeze this window.");
-                return;
+                return couldnt;
             }
             (frozen as IEffectsEngine)?.Logo(_logo);
             frozen.SetIdleMessage(_idleMessage, _idleMessage is null ? 0 : 1);
@@ -647,6 +701,7 @@ internal sealed class SessionController : IDisposable
             IsFrozen = true;
             EngineChanged?.Invoke(this, EventArgs.Empty);
             SetState(State);
+            return null;
         }
         finally
         {
@@ -955,6 +1010,7 @@ internal sealed class SessionController : IDisposable
             if (sender != _engine || _engine is null || Source is not { } source || _output is not { IsAlive: true } output) return;
             Debug.WriteLine($"Engine failed: {reason}");
             ICaptureEngine failed = _engine;
+            bool wasFrozen = IsFrozen;
             failed.Failed -= OnEngineFailed;
             failed.Dispose();
             _engine = null;
@@ -970,10 +1026,15 @@ internal sealed class SessionController : IDisposable
                     fallback.Failed += OnEngineFailed;
                     _opacity = 0;
                     IsFrozen = false;
+                    // The frozen picture went with the broken engine, and the new one shows the source as
+                    // it is now, which the presenter may be working in privately: blank instead.
+                    if (wasFrozen) IsBlanked = true;
                     if (View is { } view) fallback.SetCrop(view);
+                    if (_idleMessage is { } words) fallback.SetIdleMessage(words, 1); // blank with words, a countdown
                     EngineChanged?.Invoke(this, EventArgs.Empty);
                     if (!IsBlanked && !HidesWhenMinimized) await FadeAsync(TargetOpacity, SwitchFadeIn);
                     SetState(State);
+                    if (wasFrozen) FrozenPictureLost?.Invoke(this, "Showing it had to restart, and the frozen picture couldn't be kept, so the TV is blank instead. Show it live when you're ready.");
                     return;
                 }
                 catch (Exception ex)

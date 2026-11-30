@@ -39,6 +39,15 @@ internal sealed record TrayMenuState
     public bool Frozen { get; init; }
     public bool Cropped { get; init; }
 
+    /// <summary>A whole screen is shown, all of it: "Duplicate my screen" stops it.</summary>
+    public bool Duplicating { get; init; }
+
+    /// <summary>The small preview on the presenter's screen is on (PreviewPlan).</summary>
+    public bool PreviewOn { get; init; }
+
+    /// <summary>A camera is the small picture in the corner (MyCamera).</summary>
+    public bool CameraInCorner { get; init; }
+
     /// <summary>The first line: "● Showing on TV: Slides".</summary>
     public string Status { get; init; } = "";
 
@@ -63,6 +72,10 @@ internal sealed record TrayMenuState
     // What's on the TV besides the picture (FR-64–FR-72).
     public bool Zoomed { get; init; }
     public bool Drawing { get; init; }
+
+    /// <summary>Drawing with the highlighter in hand (Draw then swaps to the pen; Highlight stops).</summary>
+    public bool Highlighting { get; init; }
+
     public bool LaserOn { get; init; }
     public bool ClicksShown { get; init; }
     public bool HasInset { get; init; }
@@ -168,11 +181,13 @@ internal static class TrayMenuPlan
         if (s.Session == SessionState.Off)
         {
             menu.Add(new("Show something…", "picker", Shortcut: "picker"));
+            menu.Add(new("Duplicate my screen", "duplicate-screen", Shortcut: "duplicate-screen"));
             if (s.ShowAgainTitle is { Length: > 0 } title) menu.Add(new($"Show “{Shorten(title)}” again", "show-again"));
         }
         else
         {
             menu.Add(new(presenting ? "Show something else…" : "Choose what to show…", "picker", Shortcut: "picker"));
+            menu.Add(new(s.Duplicating ? "Stop duplicating my screen" : "Duplicate my screen", "duplicate-screen", Shortcut: "duplicate-screen"));
             if (presenting)
             {
                 menu.Add(new(s.Blanked ? $"Show {s.Where} again" : $"Blank {s.Where}", "blank", Shortcut: "blank"));
@@ -182,6 +197,8 @@ internal static class TrayMenuPlan
             }
             if (s.NextTitle is { Length: > 0 } next) menu.Add(new($"Show “{Shorten(next, 30)}” now", "go", Shortcut: "go"));
             menu.Add(new("See what the audience sees", "audience-view", Checked: s.AudienceView, Shortcut: "audience-view"));
+            // On a TV or the Zoom screen (in a window, that window is the preview).
+            if (presenting && !s.WindowChosen) menu.Add(new("Small preview on my screen", "preview", Checked: s.PreviewOn, Shortcut: "preview"));
             menu.Add(new("Stop showing", "stop", Shortcut: "stop"));
         }
 
@@ -270,9 +287,11 @@ internal static class TrayMenuPlan
         [
             .. pages,
             new(s.Zoomed ? "Zoom out" : "Zoom in around the mouse", "zoom-in", Shortcut: "zoom-in"),
-            new(s.Drawing ? "Stop drawing" : "Draw on it…", "draw", Shortcut: "draw"),
+            new(s.Drawing && !s.Highlighting ? "Stop drawing" : "Draw on it…", "draw", Shortcut: "draw"),
+            new(s.Drawing && s.Highlighting ? "Stop highlighting" : "Highlight on it…", "highlight", Shortcut: "highlight"),
             new("Laser", "laser", Checked: s.LaserOn, Shortcut: "laser"),
             new("Show my clicks", "highlight-clicks", Checked: s.ClicksShown, Shortcut: "highlight-clicks"),
+            new("My camera in the corner", "camera", Checked: s.CameraInCorner, Shortcut: "camera"),
             new(s.HasInset ? "Take the small picture off" : "Small picture in a corner…", "inset", Shortcut: "inset"),
             new(s.SplitCount > 0 ? "Back to one picture" : "Split screen: show something beside it…", "split-screen", Shortcut: "split-screen"),
             new("Spotlight", "spotlight", Checked: s.SpotlightOn, Shortcut: "spotlight"),

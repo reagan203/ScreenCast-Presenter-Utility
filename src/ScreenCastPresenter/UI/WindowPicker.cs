@@ -64,6 +64,9 @@ internal sealed class WindowPicker : IDisposable
     {
         foreach (ClickLayer layer in _layers) layer.Show();
         _layers[0].Activate();
+        // It cancels on deactivation, so it must win the foreground on the first open (e.g. right
+        // after a drawing layer or overlay closed, when our process isn't the foreground one).
+        WindowEnumerator.ForceForeground(_layers[0].Handle);
         Hover(Cursor.Position);
         _label.Show();
     }

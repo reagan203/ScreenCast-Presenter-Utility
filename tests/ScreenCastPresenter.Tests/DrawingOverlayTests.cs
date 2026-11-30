@@ -63,6 +63,19 @@ public class DrawingOverlayTests
     }
 
     [Fact]
+    public void The_toolbar_is_a_floating_palette_that_never_takes_activation()
+    {
+        using var overlay = new DrawingOverlay(new InkDrawing(), () => null, () => (Area, Shown), 1);
+        (_, nint toolbar) = overlay.CreateWindows();
+        var ex = (WINDOW_EX_STYLE)PInvoke.GetWindowLong((HWND)toolbar, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
+        // Without this, the first tool click moved activation to the toolbar, the top-most ink layer
+        // took it back, and later clicks were eaten — so you couldn't pick a second tool (user report).
+        Assert.True(ex.HasFlag(WINDOW_EX_STYLE.WS_EX_NOACTIVATE), "its buttons must click without stealing activation from the ink layer");
+        Assert.True(ex.HasFlag(WINDOW_EX_STYLE.WS_EX_TOPMOST), "above what is shown");
+        Assert.True(ex.HasFlag(WINDOW_EX_STYLE.WS_EX_TOOLWINDOW), "not in Alt+Tab or the taskbar");
+    }
+
+    [Fact]
     public void A_line_drawn_on_screen_reaches_the_TV_as_fractions_of_the_content()
     {
         var drawing = new InkDrawing();

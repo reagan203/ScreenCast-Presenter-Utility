@@ -389,6 +389,10 @@ internal sealed class PickerOverlay : ThemedForm
             Show(); // first time: ThemedForm uncloaks after the first full paint
         }
         Activate();
+        // The picker hides itself on deactivation (like a launcher), so it must take the foreground
+        // on the first open — otherwise, opened right after a drawing layer or overlay closed, our
+        // process isn't the foreground one, the activate is refused and it flashes open and vanishes.
+        WindowEnumerator.ForceForeground(Handle);
         _search.Box.Focus();
         _refresh.Start();
         ScpApp.Diag($"picker: open {clock.ElapsedMilliseconds} ms");

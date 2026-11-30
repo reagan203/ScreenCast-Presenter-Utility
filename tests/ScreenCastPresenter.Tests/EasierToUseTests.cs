@@ -31,7 +31,7 @@ public class EasierToUseTests
     {
         IReadOnlyList<MenuEntry> menu = TrayMenuPlan.Build(Idle);
         int lines = menu.Count(e => e.Kind != MenuKind.Separator);
-        Assert.InRange(lines, 1, 10); // it was about 30
+        Assert.InRange(lines, 1, 11); // it was about 30; 11 since "Duplicate my screen" (rev 12, a manager's request)
         Assert.Equal("picker", menu.First(e => e.Kind == MenuKind.Item).Command);
         foreach (string absent in new[] { "blank", "freeze", "stop", "crop", "remove-crop", "pause-recording", "stop-recording" })
             Assert.Null(Find(Idle, absent));
@@ -233,6 +233,7 @@ public class EasierToUseTests
 
     // ───────────────────────────── messages ─────────────────────────────
 
+    // Reading time is for messages with buttons; plain ones show for half a second (BriefMessageTests).
     [Fact]
     public void Short_messages_stay_at_least_five_seconds()
     {

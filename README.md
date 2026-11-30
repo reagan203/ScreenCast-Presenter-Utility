@@ -7,6 +7,7 @@ When you share a whole screen on Zoom or a TV, the audience sees everything: not
 ## Features
 
 - **Present one thing:** any open window, a whole screen, a webcam or document camera, or a cropped region. Choose it from a list, by clicking it on screen, or from the command line.
+- **Duplicate my screen:** your whole screen on the TV in one press (Ctrl+Alt+Shift+M), like Windows' Duplicate, but the taskbar, private apps and Open or Save boxes stay off it. With several screens it's the one your mouse is on.
 - **Choose where it goes:** a TV or second monitor (fullscreen), a virtual "Zoom screen" to share in Zoom, Teams or Meet, or a floating window.
 - **Swap live:** change what's shown with a smooth fade, from the tray icon or a keyboard shortcut. No white flashes.
 - **Stay private:** a yellow outline on your screen marks what's being shown, and the TV never copies your whole desktop. Apps on your never-show list (password managers to start with) are never shown, and a whole screen turns black while one is open on it.

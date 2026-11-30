@@ -51,6 +51,9 @@ internal sealed class RegionSelector : IDisposable
     {
         _input.Show();
         _input.Activate();
+        // It cancels on deactivation, so it must win the foreground on the first open (e.g. right
+        // after a drawing layer or overlay closed, when our process isn't the foreground one).
+        WindowEnumerator.ForceForeground(_input.Handle);
         foreach (OverlayStrip s in _shade) s.Show();
         foreach (OverlayStrip s in _edge) s.Show();
         _readout.Show();

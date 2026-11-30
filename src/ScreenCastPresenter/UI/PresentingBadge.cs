@@ -15,16 +15,16 @@ internal sealed record BadgeContent(BadgeDot Dot, string Title, string Detail, I
 
 /// <summary>
 /// The small pill at the top of the presenter's screen (FR-15, SRS 6.1): what's showing, with
-/// Blank and Stop. Hides itself after 3 seconds and comes back when the mouse touches the top
+/// Blank and Stop. Hides itself after half a second and comes back when the mouse touches the top
 /// edge. Also carries SCP's messages, because Windows notifications could appear on the TV.
-/// A long message wraps onto up to four lines instead of being cut off, stays long enough to read
-/// (<see cref="MessageTiming"/>) and stays while the mouse is over it; a message can carry buttons
-/// ("Show in a window", "Undo") so nobody has to remember a shortcut to act on it.
+/// A long message wraps onto up to four lines instead of being cut off. A message shows for half a
+/// second, or long enough to read and click when it carries buttons ("Show in a window", "Undo",
+/// <see cref="MessageTiming"/>), and stays while the mouse is over it.
 /// Never activated, never on the output screen, excluded from capture.
 /// </summary>
 internal sealed class PresentingBadge : LayeredWindow
 {
-    private static readonly TimeSpan AutoHide = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan AutoHide = MessageTiming.Brief;
     private static readonly TimeSpan Fade = TimeSpan.FromMilliseconds(120);
 
     private readonly Func<DisplayMonitor?> _presenterScreen;
@@ -57,7 +57,7 @@ internal sealed class PresentingBadge : LayeredWindow
             if (_pendingMessages.TryDequeue(out BadgeContent? next))
             {
                 _message = next;
-                ShowBadge(MessageTiming.For(next.Title, next.Buttons.Count));
+                ShowBadge(MessageTiming.Shown(next.Title, next.Buttons.Count));
                 return;
             }
             _message = null;
@@ -93,7 +93,7 @@ internal sealed class PresentingBadge : LayeredWindow
             return;
         }
         _message = message;
-        ShowBadge(MessageTiming.For(text, message.Buttons.Count));
+        ShowBadge(MessageTiming.Shown(text, message.Buttons.Count));
     }
 
     /// <summary>A message with buttons (e.g. "Screenshot saved · Open · Show in folder"); stays a little longer.</summary>

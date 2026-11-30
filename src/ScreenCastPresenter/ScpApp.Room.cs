@@ -323,10 +323,10 @@ internal sealed partial class ScpApp
                 if (_session.IsBlanked) await _session.ToggleBlankAsync(withMessage: false);
                 break;
             case "voice:freeze-on":
-                if (_session.State == SessionState.Presenting && !_session.IsFrozen) await _session.ToggleFreezeAsync();
+                if (_session.State == SessionState.Presenting && !_session.IsFrozen) await FreezeOrGoLiveAsync();
                 break;
             case "voice:freeze-off":
-                if (_session.IsFrozen) await _session.ToggleFreezeAsync();
+                if (_session.IsFrozen) await FreezeOrGoLiveAsync();
                 break;
             case "voice:on:spotlight": await SwitchAsync("spotlight", true); break;
             case "voice:off:spotlight": await SwitchAsync("spotlight", false); break;

@@ -61,13 +61,14 @@ internal static class Icons
     public const char Edit = '\uE70F';
     public const char Copy = '\uE8C8';
     public const char Stopwatch = '\uE916';
+    public const char Pointer = '\uE8B0';
 
     public static IReadOnlyList<char> All { get; } =
     [
         Play, Stop, Pause, Hide, View, Crop, Camera, Record, Video, Folder, Settings, Help, Search, Power, Tv, Window, Share, Star,
         Keyboard, Colour, Font, Microphone, Volume, Brightness, Mouse, Pin, Download, Delete, Lock, Info, Back, ChevronRight,
         OpenWindow, Message, Repair, Home, Highlight, Clock, Check, Next, QrCode, Captions, Spotlight, Person, People, Calendar, Picture, List, Phone,
-        Document, Edit, Copy, Stopwatch,
+        Document, Edit, Copy, Stopwatch, Pointer,
     ];
 
     /// <summary>The icon for a command or action id (tray menu, search results); null for none.</summary>
@@ -78,7 +79,9 @@ internal static class Icons
         "pick-window" or "highlight-clicks" or "pointer-ring" => Mouse,
         "zoom-in" or "zoom-in-more" or "zoom-follows" => Search,
         "show-keys" => Keyboard,
-        "laser" or "draw" => Highlight,
+        "laser" => Pointer,
+        "draw" => Edit,
+        "highlight" => Highlight,
         "inset" => OpenWindow,
         "split-screen" or "split-add" or "split-layout" => Window,
         "hide-part" or "show-hidden" => Hide,
@@ -130,6 +133,9 @@ internal static class Icons
         "blank-countdown" or "restart-timer" => Clock,
         "freeze" => Pause,
         "crop" or "remove-crop" => Crop,
+        "duplicate-screen" => Copy,
+        "preview" => View,
+        "camera" => Camera,
         "stop" or "stop-recording" => Stop,
         "screenshot" => Camera,
         "record" or "record-output" or "record-picker" => Record,

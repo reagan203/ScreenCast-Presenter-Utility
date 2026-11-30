@@ -423,6 +423,34 @@ public class SessionControllerTests
     }
 
     [Fact]
+    public async Task The_same_page_reloading_comes_back_at_once_without_a_fade()
+    {
+        await _session.PresentAsync(Notepad, TestData.Tv, true);
+        _session.CutAway();
+        int fades = _platform.Fades.Count;
+        await _session.ComeBackAsync(HoldReason.OtherPage, fade: false);
+        Assert.False(_session.IsAwayFromPage);
+        Assert.Equal(1, _platform.Engines[^1].Opacities[^1]);
+        Assert.Equal(fades, _platform.Fades.Count);
+    }
+
+    [Fact]
+    public async Task Coming_back_at_once_keeps_the_dimming_and_a_blank()
+    {
+        await _session.PresentAsync(Notepad, TestData.Tv, true);
+        await _session.SetDimAsync(0.2);
+        _session.CutAway();
+        await _session.ComeBackAsync(HoldReason.OtherPage, fade: false);
+        Assert.Equal(0.8, _platform.Engines[^1].Opacities[^1], 3);
+
+        await _session.ToggleBlankAsync(withMessage: false);
+        _session.CutAway();
+        await _session.ComeBackAsync(HoldReason.OtherPage, fade: false);
+        Assert.True(_session.IsBlanked);
+        Assert.Equal(0, _platform.Engines[^1].Opacities[^1]);
+    }
+
+    [Fact]
     public async Task Coming_back_while_blanked_stays_blank()
     {
         await _session.PresentAsync(Notepad, TestData.Tv, true);

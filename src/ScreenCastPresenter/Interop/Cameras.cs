@@ -26,7 +26,8 @@ internal static class Cameras
             {
                 if (!group.SourceInfos.Any(i => i.SourceKind == MediaFrameSourceKind.Color)) continue;
                 if (cameras.Any(x => x.Id == group.Id)) continue;
-                cameras.Add(new CameraDevice(group.Id, group.DisplayName ?? ""));
+                bool builtIn = group.SourceInfos.Any(i => i.DeviceInformation?.EnclosureLocation is { Panel: Windows.Devices.Enumeration.Panel.Front });
+                cameras.Add(new CameraDevice(group.Id, group.DisplayName ?? "", builtIn));
             }
         }
         catch (Exception ex)

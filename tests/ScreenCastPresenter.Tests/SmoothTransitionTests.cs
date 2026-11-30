@@ -138,6 +138,107 @@ public class FloatingWindowSmoothTests
         window.Conceal();
     }
 
+    /// <summary>
+    /// From the same report: after a drawing layer closes, picking the next tool from the quick panel
+    /// "did nothing" until a few more clicks. The panel hides itself the moment it loses activation,
+    /// and once another window holds the foreground Windows refuses a plain activate — so it flashed
+    /// open and vanished. <see cref="WindowEnumerator.ForceForeground"/> must bring it forward anyway.
+    /// </summary>
+    [Fact]
+    public void The_quick_panel_comes_to_the_front_even_when_another_thread_holds_the_foreground()
+    {
+        Rectangle area = Screen.WorkArea;
+        using var holder = new ForegroundHolder(new Rectangle(area.Left + 20, area.Top + 20, 220, 160));
+        PumpFor(TimeSpan.FromMilliseconds(250));
+        if (PInvoke.GetForegroundWindow() != (HWND)holder.Handle)
+            return; // this desktop won't let code change the foreground window (e.g. no interactive session): nothing to check
+
+        using var panel = new TopMostToolWindow { Bounds = new Rectangle(area.Left + 260, area.Top + 20, 220, 160) };
+        panel.Show();
+        _ = panel.Handle;
+        holder.Raise(); // put the other thread's window back in front, so ForceForeground is what has to move us
+        PumpFor(TimeSpan.FromMilliseconds(200));
+        if (PInvoke.GetForegroundWindow() != (HWND)holder.Handle)
+            return; // couldn't set the precondition up on this desktop
+
+        WindowEnumerator.ForceForeground(panel.Handle);
+        PumpFor(TimeSpan.FromMilliseconds(250));
+        Assert.Equal((HWND)panel.Handle, PInvoke.GetForegroundWindow());
+    }
+
+    private static void PumpFor(TimeSpan time)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.Elapsed < time)
+        {
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+    }
+
     private static bool IsTopMost(HWND window) =>
         ((WINDOW_EX_STYLE)PInvoke.GetWindowLong(window, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE)).HasFlag(WINDOW_EX_STYLE.WS_EX_TOPMOST);
+
+    /// <summary>A top-most tool window with the quick panel's window styles, for the foreground test.</summary>
+    private sealed class TopMostToolWindow : Form
+    {
+        public TopMostToolWindow()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Text = "panel-like window";
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle = (int)((WINDOW_EX_STYLE)cp.ExStyle | WINDOW_EX_STYLE.WS_EX_TOPMOST | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW);
+                return cp;
+            }
+        }
+    }
+
+    /// <summary>A window on its own thread that holds the foreground, standing in for another app (or our own closing overlay's thread).</summary>
+    private sealed class ForegroundHolder : IDisposable
+    {
+        private readonly Thread _thread;
+        private readonly ManualResetEventSlim _ready = new();
+        private Form? _form;
+
+        public ForegroundHolder(Rectangle bounds)
+        {
+            _thread = new Thread(() =>
+            {
+                _form = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = bounds, ShowInTaskbar = false, Text = "foreground holder" };
+                _form.Shown += (_, _) =>
+                {
+                    PInvoke.SetForegroundWindow((HWND)_form.Handle);
+                    _ready.Set();
+                };
+                _form.Show();
+                Application.Run(_form);
+            }) { IsBackground = true };
+            _thread.SetApartmentState(ApartmentState.STA);
+            _thread.Start();
+            _ready.Wait(TimeSpan.FromSeconds(5));
+        }
+
+        public nint Handle => _form!.Handle;
+
+        public void Raise() => _form?.BeginInvoke(() => PInvoke.SetForegroundWindow((HWND)_form.Handle));
+
+        public void Dispose()
+        {
+            _form?.BeginInvoke(() =>
+            {
+                _form.Close();
+                Application.ExitThread();
+            });
+            _thread.Join(TimeSpan.FromSeconds(3));
+            _ready.Dispose();
+        }
+    }
 }

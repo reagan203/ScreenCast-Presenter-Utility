@@ -30,6 +30,9 @@ internal sealed record QuickPanelState
 
     public bool Zoomed { get; init; }
     public bool Drawing { get; init; }
+
+    /// <summary>Drawing with the highlighter in hand: the Draw tile isn't lit, and swaps to the pen.</summary>
+    public bool Highlighting { get; init; }
 }
 
 /// <summary>
@@ -51,6 +54,7 @@ internal static class QuickPanelPlan
         if (s.Session == SessionState.Off)
         {
             tiles.Add(new("Show something", Icons.Play, "picker", Tone: TileTone.Accent, Shortcut: "picker", Description: "Choose a window or screen to show"));
+            tiles.Add(new("Duplicate my screen", Icons.Copy, "duplicate-screen", Shortcut: "duplicate-screen", Description: "Show your whole screen on the TV, without the private parts"));
             if (s.ShowAgainTitle is { Length: > 0 } title)
                 tiles.Add(new("Show it again", Icons.Back, "show-again", Description: $"Show “{TrayMenuPlan.Shorten(title)}” again"));
         }
@@ -70,8 +74,9 @@ internal static class QuickPanelPlan
                 tiles.Add(new("Zoom in", Icons.Search, "zoom-in", On: s.Zoomed, KeepOpen: true, Shortcut: "zoom-in",
                     Description: s.Zoomed ? "Zoomed in, following your mouse. Click to zoom out" : $"Zoom in around your mouse on {s.Where}"));
                 // While recording, the recording tiles need the room.
-                if (!recording) tiles.Add(new("Draw", Icons.Highlight, "draw", On: s.Drawing, Shortcut: "draw",
-                    Description: s.Drawing ? "Drawing. Click to stop and clear it" : $"Draw on {s.Where} as you talk"));
+                bool pen = s.Drawing && !s.Highlighting;
+                if (!recording) tiles.Add(new("Draw", Icons.Edit, "draw", On: pen, Shortcut: "draw",
+                    Description: pen ? "Drawing. Click to stop and clear it" : $"Draw on {s.Where} as you talk"));
             }
         }
 

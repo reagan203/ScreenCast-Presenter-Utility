@@ -594,7 +594,7 @@ public class Rev10MenuTests
     [Fact]
     public void The_idle_menu_stays_short_and_plain()
     {
-        Assert.InRange(TrayMenuPlan.Build(Idle).Count(e => e.Kind != MenuKind.Separator), 1, 10);
+        Assert.InRange(TrayMenuPlan.Build(Idle).Count(e => e.Kind != MenuKind.Separator), 1, 11); // 11 since "Duplicate my screen" (rev 12)
         foreach (MenuEntry e in All(Presenting).Concat(All(Idle)))
             Assert.DoesNotMatch(@"(?i)\b(dim|pointer|outline|badge|capture)\b", e.Text);
     }

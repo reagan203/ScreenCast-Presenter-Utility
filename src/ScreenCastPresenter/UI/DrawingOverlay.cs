@@ -79,6 +79,19 @@ internal sealed class DrawingOverlay : IDisposable
     /// <summary>The laser was chosen: drawing ends and the laser takes over.</summary>
     public event EventHandler? LaserChosen;
 
+    /// <summary>Another tool was picked (the now-showing bar lights Draw or Highlight to match).</summary>
+    public event EventHandler? ToolChanged;
+
+    /// <summary>
+    /// The ink layer came to the front (shown, or activated again after the text box). Activation
+    /// raises it above every other top-most window, so the app puts the now-showing bar back above
+    /// it here; the overlay does the same for its own toolbar.
+    /// </summary>
+    public event EventHandler? CameToFront;
+
+    /// <summary>A part of the screen the toolbar mustn't cover (the now-showing bar), or null.</summary>
+    public Func<Rectangle?>? KeepClear { get; set; }
+
     /// <summary>The ink layer's and toolbar's windows, created without showing them (tests check their styles).</summary>
     internal (nint Canvas, nint Toolbar) CreateWindows()
     {
@@ -95,8 +108,26 @@ internal sealed class DrawingOverlay : IDisposable
         if (!UpdateGeometry()) return;
         _canvas.Show();
         _canvas.Activate();
+        // It ends drawing when it loses activation, so it must hold the foreground from the first
+        // moment, also when drawing starts from the now-showing bar, which never takes activation.
+        WindowEnumerator.ForceForeground(_canvas.Handle);
         _toolbar.Show();
         PlaceToolbar();
+        RaiseFloating();
+    }
+
+    /// <summary>The toolbar, then whatever the app floats (the now-showing bar), back above the ink layer.</summary>
+    private void RaiseFloating()
+    {
+        if (_closed) return;
+        if (_toolbar.IsHandleCreated && _toolbar.Visible) WindowEnumerator.RaiseTopMost(_toolbar.Handle);
+        CameToFront?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The now-showing bar moved or changed size: the toolbar moves off it if it now covers it.</summary>
+    public void KeepToolbarClear()
+    {
+        if (!_closed && _toolbar.Visible) PlaceToolbar();
     }
 
     /// <summary>What's shown moved, was resized or zoomed: the layer follows, and the lines stay on the content. False if it's gone from view.</summary>
@@ -115,22 +146,38 @@ internal sealed class DrawingOverlay : IDisposable
         return true;
     }
 
-    /// <summary>Above the drawing area when there's room on that screen, otherwise just inside its top edge.</summary>
     private void PlaceToolbar()
     {
         Rectangle shown = _canvas.Bounds;
-        Rectangle screen = Screen.FromRectangle(shown).WorkingArea;
-        Size size = _toolbar.Size;
-        int gap = _toolbar.LogicalToDeviceUnits(8);
+        Point at = ToolbarSpot(shown, Screen.FromRectangle(shown).WorkingArea, _toolbar.Size, _toolbar.LogicalToDeviceUnits(8), KeepClear?.Invoke());
+        if (_toolbar.Location != at) _toolbar.Location = at;
+    }
+
+    /// <summary>
+    /// Where the toolbar goes: centred above the drawing area when there's room on that screen,
+    /// otherwise just inside its top edge. If that covers <paramref name="keepClear"/> (the
+    /// now-showing bar, which sits at the top centre of the screen by default, just where the
+    /// toolbar goes over a maximised window or a whole screen), it moves just below it, or just
+    /// above it when there's no room below.
+    /// </summary>
+    internal static Point ToolbarSpot(Rectangle shown, Rectangle screen, Size size, int gap, Rectangle? keepClear)
+    {
         int x = Math.Clamp(shown.Left + (shown.Width - size.Width) / 2, screen.Left, Math.Max(screen.Left, screen.Right - size.Width));
         int y = shown.Top - size.Height - gap >= screen.Top ? shown.Top - size.Height - gap : Math.Max(screen.Top, shown.Top + gap);
-        _toolbar.Location = new Point(x, y);
+        if (keepClear is { Width: > 0, Height: > 0 } bar && bar.IntersectsWith(new Rectangle(new Point(x, y), size)))
+        {
+            int below = bar.Bottom + gap;
+            y = below + size.Height <= screen.Bottom ? below : Math.Max(screen.Top, bar.Top - gap - size.Height);
+        }
+        return new Point(x, y);
     }
 
     public void SetTool(InkTool tool)
     {
+        bool changed = Tool != tool;
         Tool = tool;
         _toolbar.Refresh(this);
+        if (changed) ToolChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetColour(Color colour)
@@ -219,6 +266,7 @@ internal sealed class DrawingOverlay : IDisposable
             Math.Clamp(screen.Y - size.Height / 2, screenArea.Top, Math.Max(screenArea.Top, screenArea.Bottom - size.Height)));
         prompt.Show();
         prompt.Activate();
+        WindowEnumerator.ForceForeground(prompt.Handle); // it too closes on deactivation, so it must come up on top the first time
     }
 
     public void Undo()
@@ -269,6 +317,9 @@ internal sealed class DrawingOverlay : IDisposable
         }
         return false;
     }
+
+    /// <summary>One of the drawing's own windows (the ink layer, its toolbar or the text box).</summary>
+    public bool IsOwnWindow(nint hwnd) => hwnd != 0 && IsOurs((HWND)hwnd);
 
     private bool IsOurs(HWND hwnd) =>
         _canvas.IsHandleCreated && (nint)hwnd == _canvas.Handle
@@ -579,6 +630,13 @@ internal sealed class DrawingOverlay : IDisposable
             base.WndProc(ref m);
         }
 
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            // Activation lifted the layer above the toolbar and the now-showing bar: put them back on top.
+            if (!_owner._closed && Visible) _owner.RaiseFloating();
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
@@ -689,14 +747,34 @@ internal sealed class DrawingOverlay : IDisposable
             _row.Controls.Add(button);
         }
 
+        private const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
+
+        // The toolbar never takes activation: it's a floating palette, so its buttons are pressed
+        // while the ink layer stays the active window. Otherwise the first click moved activation to
+        // the toolbar, the always-top-most ink layer took it straight back, and later clicks were
+        // swallowed as "activate first" clicks — so after picking one tool you couldn't pick another.
+        // Keeping the ink layer active also means its keyboard shortcuts (P, H, A, B, T, L) keep
+        // working and a toolbar click never trips the "clicked another app, stop drawing" check.
+        protected override bool ShowWithoutActivation => true;
+
         protected override CreateParams CreateParams
         {
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle = (int)((WINDOW_EX_STYLE)cp.ExStyle | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_TOPMOST);
+                cp.ExStyle = (int)((WINDOW_EX_STYLE)cp.ExStyle | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_TOPMOST | WINDOW_EX_STYLE.WS_EX_NOACTIVATE);
                 return cp;
             }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = MA_NOACTIVATE; // press the button without changing which window is active
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         /// <summary>The chosen tool and colour stand out.</summary>

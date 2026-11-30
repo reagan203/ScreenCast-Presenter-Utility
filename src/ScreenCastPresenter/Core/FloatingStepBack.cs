@@ -10,6 +10,14 @@ namespace ScreenCastPresenter.Core;
 /// </summary>
 internal static class FloatingStepBack
 {
+    /// <summary>
+    /// Whether stepping back applies at all: only to a private preview (it shows its own screen, and
+    /// meetings can't see it), and not while "Keep the window on top" is on, which says it stays
+    /// above every other window (rev 12, from a user report: "I don't see the floating small window
+    /// of what I'm presenting").
+    /// </summary>
+    public static bool Applies(bool privatePreview, bool keepOnTop) => privatePreview && !keepOnTop;
+
     /// <param name="shareable">The window can be captured (it isn't a private preview): it never steps back.</param>
     /// <param name="activeRoot">The active window's top-level owner (0: none).</param>
     /// <param name="sourceRoot">The presented window's top-level owner (0 for a whole screen).</param>

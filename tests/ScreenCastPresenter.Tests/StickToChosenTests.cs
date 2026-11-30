@@ -40,6 +40,20 @@ public class StickToChosenTests
     public void Pages_are_told_apart_by_title_ignoring_unread_counters(string? chosen, string? now, bool same) =>
         Assert.Equal(same, BrowserTab.SamePage(chosen, now));
 
+    [Theory]
+    [InlineData("app.example.com/dashboard", "app.example.com/dashboard", true)]
+    [InlineData(" app.example.com/dashboard ", "app.example.com/dashboard", true)]
+    [InlineData("127.0.0.1:47811/team/reports/q3?view=summary&id=42#totals", "127.0.0.1:47811/team/reports/q3?view=summary&id=42#totals", true)]
+    [InlineData("app.example.com/dashboard", "app.example.com/settings", false)]     // another page of the same site
+    [InlineData("app.example.com/reports?id=4", "app.example.com/reports?id=5", false)]
+    [InlineData("example.com/Report", "example.com/report", false)]                  // paths can differ by case
+    [InlineData("app.example.com/dashboard", "", false)]                             // a new tab: empty address bar
+    [InlineData("app.example.com/dashboard", null, false)]                           // the browser didn't say
+    [InlineData("", "", false)]
+    [InlineData(null, null, false)]
+    public void Pages_are_told_apart_by_the_address_bar(string? chosen, string? now, bool same) =>
+        Assert.Equal(same, BrowserTab.SameAddress(chosen, now));
+
     // ───────────────────────────── a screen plugged in ─────────────────────────────
 
     private static readonly DisplayMonitor Laptop = TestData.Laptop, Tv = TestData.Tv, Monitor = TestData.Third;

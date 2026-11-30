@@ -109,6 +109,15 @@ internal sealed partial class AppSettings
     /// <summary>Where the bar was dragged to (physical pixels); null = top centre of the presenter's screen.</summary>
     public WindowBounds? WidgetPosition { get; set; }
 
+    /// <summary>The camera last put small in a corner: "My camera" uses it again (MyCamera, rev 12).</summary>
+    public string? CornerCamera { get; set; }
+
+    /// <summary>A small live preview on the presenter's screen while a TV or the Zoom screen shows a window (PreviewPlan, rev 12).</summary>
+    public bool ShowPreview { get; set; } = true;
+
+    /// <summary>Where the small preview was dragged to; null for the bottom right of the presenter's screen.</summary>
+    public WindowBounds? PreviewPosition { get; set; }
+
     /// <summary>The last thing shown (FR-41), so "previous source" works after a restart.</summary>
     public Favourite? LastSource { get; set; }
 

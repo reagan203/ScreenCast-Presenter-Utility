@@ -6,7 +6,8 @@ using Windows.Win32.UI.WindowsAndMessaging;
 namespace ScreenCastPresenter.Interop;
 
 /// <summary>A camera, by Windows' id for it and its name (FR-68).</summary>
-internal sealed record CameraDevice(string Id, string Name);
+/// <param name="BuiltIn">Built into the PC, facing the presenter (a laptop's own camera): Windows says it's on the front panel.</param>
+internal sealed record CameraDevice(string Id, string Name, bool BuiltIn = false);
 
 /// <summary>
 /// Something the user can present: a window (<see cref="Handle"/>), a whole screen
@@ -304,6 +305,48 @@ internal static class WindowEnumerator
         if (!PInvoke.IsWindow(h)) return false;
         if (PInvoke.IsIconic(h)) PInvoke.ShowWindow(h, SHOW_WINDOW_CMD.SW_RESTORE);
         return PInvoke.SetForegroundWindow(h);
+    }
+
+    /// <summary>
+    /// Puts a top-most window at the top of the top-most windows, without activating, moving or
+    /// resizing it. For a floating bar or palette that must stay above one of our own top-most
+    /// layers (the drawing layer) after that layer is activated, which lifts it above them.
+    /// </summary>
+    public static void RaiseTopMost(nint hwnd)
+    {
+        var h = (HWND)hwnd;
+        if (!PInvoke.IsWindow(h)) return;
+        const SET_WINDOW_POS_FLAGS Flags = SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE |
+            SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_NOOWNERZORDER;
+        PInvoke.SetWindowPos(h, (HWND)(nint)(-1), 0, 0, 0, 0, Flags); // HWND_TOPMOST
+    }
+
+    /// <summary>
+    /// Makes <paramref name="hwnd"/> the foreground window and activates it, even when another
+    /// process holds the foreground. After one of our own top-most windows (a drawing layer, an
+    /// overlay) closes, our process is usually no longer the foreground process, and Windows then
+    /// refuses a plain <c>SetForegroundWindow</c>. The quick-actions panel closes itself the moment
+    /// it loses activation, so without this it would flash open and vanish on the first click, and
+    /// the next action would seem to do nothing. Briefly sharing input state with the thread that
+    /// owns the current foreground window lifts that restriction.
+    /// </summary>
+    public static void ForceForeground(nint hwnd)
+    {
+        var h = (HWND)hwnd;
+        if (!PInvoke.IsWindow(h)) return;
+        HWND fore = PInvoke.GetForegroundWindow();
+        uint mine = PInvoke.GetCurrentThreadId();
+        uint theirs = fore.IsNull ? 0 : PInvoke.GetWindowThreadProcessId(fore, out _);
+        bool attached = theirs != 0 && theirs != mine && PInvoke.AttachThreadInput(theirs, mine, true);
+        try
+        {
+            PInvoke.BringWindowToTop(h);
+            PInvoke.SetForegroundWindow(h);
+        }
+        finally
+        {
+            if (attached) PInvoke.AttachThreadInput(theirs, mine, false);
+        }
     }
 
     /// <summary>The process behind a window, looking through the UWP frame host to the real app; 0 if gone.</summary>

@@ -17,7 +17,7 @@ public class NewMenuTests
     public void While_presenting_one_submenu_holds_the_extras_for_the_TV()
     {
         MenuEntry submenu = TrayMenuPlan.Build(Presenting).Single(e => e.Text == "On the TV");
-        Assert.Equal(["zoom-in", "draw", "laser", "highlight-clicks", "inset"], submenu.Children!.Where(c => c.Command is not null).Select(c => c.Command!).Take(5));
+        Assert.Equal(["zoom-in", "draw", "highlight", "laser", "highlight-clicks", "camera", "inset"], submenu.Children!.Where(c => c.Command is not null).Select(c => c.Command!).Take(7)); // "My camera" (rev 12) just above the small picture
         Assert.Contains(submenu.Children!, c => c.Text == "Blank with a countdown" && c.Children!.Any(m => m.Command == "countdown:5"));
         Assert.Equal("On the Zoom screen", TrayMenuPlan.Build(Presenting with { Where = "the Zoom screen" }).Single(e => e.Children is not null && e.Text.StartsWith("On ", StringComparison.Ordinal)).Text);
     }

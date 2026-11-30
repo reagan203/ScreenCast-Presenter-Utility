@@ -55,6 +55,18 @@ internal sealed partial class ScpApp : IDisposable
         _session.OutputDoubleClicked += (_, _) => Guard(() => GoToShown(moveToScreen: true));
         _foreground.Changed += (_, active) => Guard(() => UpdateStepBack(active));
         _titles.TitleChanged += (_, _) => Guard(CheckBrowserPage);
+        _pageKeeper = new PageKeeper(new PageKeeperHost(this));
+        _addressWait.Tick += (_, _) => Guard(() =>
+        {
+            _addressWait.Stop();
+            _pageKeeper.AnswerLate();
+            UpdateAddressTimers();
+        });
+        _addressRecheck.Tick += (_, _) => Guard(() =>
+        {
+            if (!_session.IsFrozen && !_session.IsBlanked) _pageKeeper.Recheck(); // frozen or blank: the audience doesn't see the browser
+            UpdateAddressTimers();
+        });
         _windowChanges.Changed += (_, _) => Guard(CheckPrivateApps);
         _pointerTimer.Tick += (_, _) => Guard(OnPointerTick);
         _clock.Tick += (_, _) => Guard(OnClockTick);
@@ -68,6 +80,8 @@ internal sealed partial class ScpApp : IDisposable
             Diag("session: " + message);
             _badge.ShowMessage(message);
         };
+        _session.FrozenPictureLost += (_, message) => Guard(() => Message(message, BadgeDot.Warning, Button("Show it live", UnblankAsync)));
+        _session.BeforeGoingLive = () => Guard(ResumeBrowserPage);
         _recording.Changed += (_, _) => OnRecordingChanged();
         _recording.Warning += (_, text) => Message(text, BadgeDot.Warning);
         _recording.Finished += (_, result) => OnRecordingFinished(result);
@@ -280,7 +294,7 @@ internal sealed partial class ScpApp : IDisposable
                     break;
                 case "cli:freeze-on" or "cli:freeze-off":
                     if (_session.State != SessionState.Presenting) return new CliReply(false, "Nothing is being shown right now.");
-                    if (_session.IsFrozen != (action == "cli:freeze-on")) await _session.ToggleFreezeAsync();
+                    if (_session.IsFrozen != (action == "cli:freeze-on")) await FreezeOrGoLiveAsync();
                     if (_session.IsFrozen != (action == "cli:freeze-on")) return new CliReply(false, LastCommandMessage("Couldn't freeze what is shown."));
                     break;
                 case "cli:record-on":
@@ -550,6 +564,8 @@ internal sealed partial class ScpApp : IDisposable
                 case "palette": OpenPalette(); break;
                 case "present-active": await PresentActiveWindowAsync(); break;
                 case "pick-window": await PickWindowAsync(); break;
+                case "duplicate-screen": await DuplicateScreenAsync(); break;
+                case "preview": SetShowPreview(!Settings.ShowPreview); break;
                 case "previous-source": await PresentPreviousAsync(); break;
                 case "next-window": await CycleAsync(+1); break;
                 case "previous-window": await CycleAsync(-1); break;
@@ -572,12 +588,14 @@ internal sealed partial class ScpApp : IDisposable
                 case "cheat-sheet": OpenShortcuts(); break;
                 case ShortcutCatalog.PauseShortcutsId: TogglePauseShortcuts(); break;
                 case "toggle-theme": SetTheme(Theme.Opposite); break;
-                case "freeze": await _session.ToggleFreezeAsync(); break;
+                case "freeze": await FreezeOrGoLiveAsync(); break;
                 case "zoom-in": await ToggleZoomAsync(); break;
                 case "zoom-in-more": await ZoomMoreAsync(); break;
                 case "laser": SetLaser(!_laserOn); break;
-                case "draw": ToggleDrawing(); break;
+                case "draw": ToggleDrawing(InkTool.Pen); break;
+                case "highlight": ToggleDrawing(InkTool.Highlighter); break;
                 case "inset": ToggleInset(); break;
+                case "camera": await ToggleMyCameraAsync(); break;
                 case "split-screen": ToggleSplit(); break;
                 case "show-picture": await ChoosePictureAsync(); break;
                 case "check-before-showing": CheckBeforeShowing(); break;
@@ -1278,8 +1296,18 @@ internal sealed partial class ScpApp : IDisposable
         if (_widget is not { IsDisposed: false })
         {
             _widget = new NowShowingWidget();
-            _widget.Clicked += (_, _) => Guard(GoToShown);
-            _widget.Moved += (_, at) => Guard(() => SettleWidget(at, save: true));
+            _widget.Clicked += (_, _) => Guard(() =>
+            {
+                // While drawing, bringing the window forward would take activation from the ink layer,
+                // which ends drawing and clears it: a stray click next to the tools mustn't do that.
+                if (_drawing is null) GoToShown();
+            });
+            _widget.Moved += (_, at) => Guard(() =>
+            {
+                SettleWidget(at, save: true);
+                _drawingOverlay?.KeepToolbarClear(); // dragged onto the drawing toolbar: the toolbar steps aside
+            });
+            _widget.ToolClicked += (_, command) => _ = RunAsync(command);
         }
         bool wasVisible = _widget.Visible;
         _widget.SetState(WidgetContent());
@@ -1293,6 +1321,7 @@ internal sealed partial class ScpApp : IDisposable
             PlaceWidget(); // the output moved onto the bar's screen: never cover the TV
         }
         UpdateBadgeClearance();
+        _drawingOverlay?.KeepToolbarClear(); // the bar may have grown into the drawing toolbar
     }
 
     private WidgetState WidgetContent()
@@ -1365,7 +1394,7 @@ internal sealed partial class ScpApp : IDisposable
         }
         menu.Add(("-", () => { }));
         menu.Add(("Hide this bar", () => SetShowWidget(false)));
-        return new WidgetState(dot, title, detail, recording, thumb, crop, menu);
+        return new WidgetState(dot, title, detail, recording, thumb, crop, menu) { Tools = PresenterToolsNow() };
     }
 
     private void GoToShown() => GoToShown(moveToScreen: false);
@@ -1661,6 +1690,7 @@ internal sealed partial class ScpApp : IDisposable
         Save();
         // Re-open the window with the new setting, keeping what it shows and where it is.
         if (_session.OutputIsFloating && ChosenPlacement is { } placement) _ = _session.ReopenOutputAsync(placement);
+        UpdateStepBack(null); // a private preview stays in front, or steps behind your work again
     }
     private bool _guidedZoom;
 
@@ -1790,6 +1820,106 @@ internal sealed partial class ScpApp : IDisposable
         {
             Message("Your presentation will show in a window you can move, resize and share in your meeting.");
         }
+    }
+
+    // ───────────────────────────── the small preview on my screen (rev 12) ─────────────────────────────
+
+    private PresenterPreview? _preview;
+
+    /// <summary>
+    /// The small live preview (PreviewPlan) while a window fills a TV or the Zoom screen: in the
+    /// bottom-right corner of the presenter's screen, or where it was dragged to, never on the TV.
+    /// </summary>
+    private void UpdatePreview()
+    {
+        SessionController s = _session;
+        DisplayMonitor? output = s.FullScreenOutput;
+        DisplayMonitor? mine = PresenterScreen();
+        bool elsewhere = output is not null && mine is not null && !mine.IsSameScreen(output);
+        bool window = s.Source is { IsWindow: true } shown && WindowEnumerator.IsAlive(shown.Handle);
+        if (_quitting || !PreviewPlan.Wanted(Settings.ShowPreview, s.State == SessionState.Presenting, elsewhere, window))
+        {
+            _preview?.Hide();
+            return;
+        }
+        if (_preview is not { IsDisposed: false })
+        {
+            _preview = new PresenterPreview();
+            _preview.Clicked += (_, _) => Guard(GoToShown);
+            _preview.CloseClicked += (_, _) => Guard(() => SetShowPreview(false));
+            _preview.Moved += (_, at) => Guard(() => SettlePreview(at, save: true));
+        }
+        SourceWindow source = s.Source!;
+        Rectangle? part = source.Crop is { } crop ? crop.ToPixels(WindowEnumerator.ClientSize(source.Handle)) : null;
+        _preview.SetState(new PreviewState(source.Handle, part, AudienceView().State, PreviewPlan.Dark(s.IsBlanked, s.IsHeld, s.IsFrozen, s.IsSourceMinimized)));
+        if (_preview.Visible)
+        {
+            if (output is not null && output.Bounds.IntersectsWith(_preview.Bounds)) SettlePreview(_preview.Location, save: false); // the TV moved under it
+            return;
+        }
+        SettlePreview(Settings.PreviewPosition is { } saved ? new Point(saved.X, saved.Y) : Point.Empty, save: false, useDefault: Settings.PreviewPosition is null);
+        _preview.Show();
+    }
+
+    /// <summary>Keeps the preview on one of the presenter's screens, never the TV; else the bottom right of their screen.</summary>
+    private void SettlePreview(Point at, bool save, bool useDefault = false)
+    {
+        if (_preview is null) return;
+        DisplayMonitor? output = _session.FullScreenOutput;
+        var bounds = new Rectangle(at, _preview.Size);
+        IEnumerable<Rectangle> mine = _monitors.Where(m => output is null || !m.IsSameScreen(output)).Select(m => m.WorkArea);
+        if (useDefault || !PreviewPlan.Fits(bounds, mine))
+        {
+            Rectangle area = PresenterScreen()?.WorkArea ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
+            bounds.Location = PreviewPlan.DefaultSpot(area, _preview.Size, _preview.LogicalToDeviceUnits(PreviewPlan.Margin));
+            if (save) Message("The preview stays on your screen, so the audience never sees it.");
+        }
+        _preview.Location = bounds.Location;
+        if (!save) return;
+        Settings.PreviewPosition = WindowBounds.From(bounds);
+        Save();
+    }
+
+    /// <summary>The tray's "Small preview on my screen", Search and help, and the preview's ✕.</summary>
+    public void SetShowPreview(bool on)
+    {
+        Settings.ShowPreview = on;
+        Save();
+        UpdatePreview();
+        if (!on) Message("The small preview is off. Turn it back on from the tray any time.", BadgeDot.Accent, Button("Turn it back on", () => SetShowPreview(true), primary: false));
+    }
+
+    // ───────────────────────────── duplicate my screen (rev 12) ─────────────────────────────
+
+    /// <summary>A whole screen is shown, all of it: that's duplicating it.</summary>
+    private bool IsDuplicating => _session.State == SessionState.Presenting && _session.Source is { IsScreen: true, ChosenCrop: null };
+
+    /// <summary>
+    /// "Duplicate my screen" (<see cref="DuplicateScreen"/>): the screen with the mouse, whole, on
+    /// the TV, through SCP so private things stay off it. Again while duplicating: stops. With more
+    /// screens, the others are offered. <paramref name="which"/>: that screen ("… instead").
+    /// </summary>
+    private async Task DuplicateScreenAsync(DisplayMonitor? which = null)
+    {
+        if (which is null && IsDuplicating)
+        {
+            await StopShowingAsync();
+            return;
+        }
+        DisplayMonitor? output = _session.State != SessionState.Off ? _session.FullScreenOutput : ChosenPlacement is { IsFloating: false } p ? p.Monitor : null;
+        IReadOnlyList<DisplayMonitor> screens = DuplicateScreen.Candidates(_monitors, output);
+        if ((which ?? DuplicateScreen.Choose(screens, _monitors.FirstOrDefault(m => m.Bounds.Contains(Cursor.Position)))) is not { } screen)
+        {
+            Message("There's only one screen, and your presentation would cover it. Connect the TV first, then duplicate your screen onto it.");
+            return;
+        }
+        await PresentAsync(SourceWindow.ForScreen(screen));
+        if (!IsDuplicating || _session.Source?.Screen is not { } shown || !shown.IsSameScreen(screen)) return; // it said why not
+        const string kept = "Never-show apps, Open and Save boxes and the taskbar stay off the TV.";
+        if (screens.FirstOrDefault(m => !m.IsSameScreen(screen)) is { } other)
+            Message($"Duplicating {screen.Name}{(which is null ? ", where your mouse is" : "")}. {kept}", BadgeDot.Accent,
+                Button($"Duplicate {other.Name} instead", () => DuplicateScreenAsync(other)));
+        else Message($"Duplicating {screen.Name}. {kept}");
     }
 
     public void SetDim(double dim)
@@ -2009,6 +2139,7 @@ internal sealed partial class ScpApp : IDisposable
         };
         _palette.Show();
         _palette.Activate();
+        WindowEnumerator.ForceForeground(_palette.Handle); // like the quick panel, it hides on deactivation, so it must win the foreground on the first open (e.g. right after a drawing layer closes)
         _ = Motion.Enter(_palette, _palette.LogicalToDeviceUnits(10)); // fades and rises in, like Windows' own search
     }
 
@@ -2252,14 +2383,18 @@ internal sealed partial class ScpApp : IDisposable
     // ───────────────────────────── browsers: keep to the page chosen ─────────────────────────────
 
     private readonly TitleWatcher _titles = new();
-    private string? _chosenPage;
+    private readonly PageKeeper _pageKeeper;
+    private BrowserAddressReader? _addresses; // made on first use, on the app's thread, so answers come back to it
+    private readonly System.Windows.Forms.Timer _addressWait = new() { Interval = 400 };
+    private readonly System.Windows.Forms.Timer _addressRecheck = new() { Interval = 250 };
     private nint _chosenPageWindow;
     private bool _toldKeepPage;
 
     /// <summary>
     /// When a browser window is shown, the audience should keep seeing the page that was chosen:
     /// a browser window shows whichever tab is active, so switching tabs or going to another page
-    /// cuts the picture to black (BrowserTab) until you go back. Watched only while a browser is shown.
+    /// cuts the picture to black (PageKeeper) until you go back. Reloading the page doesn't: its
+    /// address is the same. Watched only while a browser is shown.
     /// </summary>
     private void UpdateBrowserPage()
     {
@@ -2269,7 +2404,8 @@ internal sealed partial class ScpApp : IDisposable
         {
             _titles.Stop();
             _chosenPageWindow = 0;
-            _chosenPage = null;
+            _pageKeeper.Choose(null);
+            UpdateAddressTimers();
             if (_session.IsAwayFromPage) _ = _session.ComeBackAsync();
             return;
         }
@@ -2279,7 +2415,7 @@ internal sealed partial class ScpApp : IDisposable
         {
             // A new browser window: the page showing now is the one chosen.
             _chosenPageWindow = shown.Handle;
-            _chosenPage = WindowEnumerator.Refresh(shown)?.Title ?? shown.Title;
+            _pageKeeper.Choose(WindowEnumerator.Refresh(shown)?.Title ?? shown.Title);
             _titles.Watch(shown.Handle);
             if (!_toldKeepPage)
             {
@@ -2291,29 +2427,89 @@ internal sealed partial class ScpApp : IDisposable
         CheckBrowserPage(); // e.g. after Go live, the browser may be on another tab by now
     }
 
-    /// <summary>The shown browser's title changed: still the chosen page, or not?</summary>
+    /// <summary>The shown browser's title changed (or the state did): still the chosen page, or not?</summary>
     private void CheckBrowserPage()
     {
         if (_chosenPageWindow == 0 || _session.Source is not { } source || source.Handle != _chosenPageWindow) return;
-        if (_session.IsFrozen) return; // a frozen picture already stays put
-        string now = WindowEnumerator.Refresh(source)?.Title ?? "";
-        if (BrowserTab.SamePage(_chosenPage, now))
-        {
-            if (_session.IsAwayFromPage) _ = _session.ComeBackAsync();
-            return;
-        }
-        if (_session.IsAwayFromPage) return;
-        _session.CutAway();
-        Message($"You moved to another tab or page, so the audience sees black. Go back to “{Shorten(BrowserTab.Normalize(_chosenPage), 40)}” to show it again.",
-            BadgeDot.Warning, Button("Show this page instead", ShowCurrentBrowserPage));
+        // Frozen or blank, the audience doesn't see the browser: moving tabs is getting the next
+        // thing ready, and going live shows the tab it's on (ResumeBrowserPage).
+        if (_session.IsFrozen || _session.IsBlanked) return;
+        _pageKeeper.Check();
+        UpdateAddressTimers();
     }
+
+    /// <summary>
+    /// A frozen or blank picture is about to go live (SessionController.BeforeGoingLive). Freezing
+    /// or blanking, moving to the next tab and going live shows that tab (the presenter's choice,
+    /// rev 12): it becomes the page chosen, so going live never goes dark.
+    /// </summary>
+    private void ResumeBrowserPage()
+    {
+        if (_chosenPageWindow == 0 || _session.Source is not { } source || source.Handle != _chosenPageWindow) return;
+        bool other = _pageKeeper.Reveal();
+        _session.DropPageHold();
+        UpdateAddressTimers();
+        if (other) Message($"Now showing “{Shorten(BrowserTab.Normalize(_pageKeeper.ChosenTitle), 40)}”, the tab you're on.");
+    }
+
+    /// <summary>
+    /// Freeze / go live, from every way in: shortcut, tray, quick panel, status pill, phone, voice
+    /// and command line. A freeze that didn't take says so until it's read, with Blank instead:
+    /// the presenter mustn't think the TV is still while it's live.
+    /// </summary>
+    private async Task FreezeOrGoLiveAsync()
+    {
+        if (await _session.ToggleFreezeAsync() is { } problem)
+            Message(problem, BadgeDot.Warning, Button("Blank instead", () => _session.IsBlanked ? Task.CompletedTask : _session.ToggleBlankAsync(withMessage: false)));
+    }
+
+    /// <summary>"Show it live": unblanks, if it's still blank.</summary>
+    private Task UnblankAsync() => _session.IsBlanked ? _session.ToggleBlankAsync(withMessage: false) : Task.CompletedTask;
+
+    private void TellAwayFromPage() =>
+        Message($"You moved to another tab or page, so the audience sees black. Go back to “{Shorten(BrowserTab.Normalize(_pageKeeper.ChosenTitle), 40)}” to show it again.",
+            BadgeDot.Warning, Button("Show this page instead", ShowCurrentBrowserPage));
 
     /// <summary>The presenter wants the page they're on now to be the one shown.</summary>
     private async Task ShowCurrentBrowserPage()
     {
         if (_session.Source is not { } source || source.Handle != _chosenPageWindow) return;
-        _chosenPage = WindowEnumerator.Refresh(source)?.Title ?? _chosenPage;
+        _pageKeeper.Choose(WindowEnumerator.Refresh(source)?.Title ?? _pageKeeper.ChosenTitle);
+        UpdateAddressTimers();
         await _session.ComeBackAsync();
+    }
+
+    /// <summary>The 0.4 s wait for an address while black, and the rechecks while a page is shown under another title.</summary>
+    private void UpdateAddressTimers()
+    {
+        if (!_pageKeeper.Waiting) _addressWait.Stop();
+        else if (!_addressWait.Enabled) _addressWait.Start();
+        _addressRecheck.Enabled = _pageKeeper.ShownByAddress;
+    }
+
+    /// <summary>The shown browser window as <see cref="PageKeeper"/> sees it.</summary>
+    private sealed class PageKeeperHost(ScpApp app) : IPageKeeperHost
+    {
+        public string? Title => app._session.Source is { } source && source.Handle == app._chosenPageWindow ? WindowEnumerator.Refresh(source)?.Title : null;
+
+        public bool Away => app._session.IsAwayFromPage;
+
+        public void CutAway() => app._session.CutAway();
+
+        public void ComeBack(bool fade) => _ = app.GuardAsync(() => app._session.ComeBackAsync(HoldReason.OtherPage, fade));
+
+        public void TellAway() => app.TellAwayFromPage();
+
+        public void AskAddress(Action<string?> answer)
+        {
+            nint window = app._chosenPageWindow;
+            (app._addresses ??= new BrowserAddressReader()).Ask(window, address => app.Guard(() =>
+            {
+                if (window != app._chosenPageWindow) return; // another window is shown by now
+                answer(address);
+                app.UpdateAddressTimers();
+            }));
+        }
     }
 
     /// <summary>Settings › Where it shows › Browsers.</summary>
@@ -2335,6 +2531,9 @@ internal sealed partial class ScpApp : IDisposable
 
     public bool IsLaserOn => _laserOn;
     public bool IsDrawing => _drawing is not null;
+
+    /// <summary>Drawing with the highlighter in hand.</summary>
+    public bool IsHighlighting => _drawing is not null && _drawingOverlay is { Tool: InkTool.Highlighter };
     public bool IsZoomed => _zoom > 0;
 
     /// <summary>Drawing on the TV is on (FR-71); null otherwise.</summary>
@@ -2422,7 +2621,10 @@ internal sealed partial class ScpApp : IDisposable
             : WindowEnumerator.IsMinimized(source.Handle) ? Rectangle.Empty : WindowEnumerator.ClientBoundsOnScreen(source.Handle);
         if (area.Width <= 0 || area.Height <= 0) return null;
         Point pointer = Cursor.Position;
-        bool over = area.Contains(pointer) && (source.IsScreen || WindowEnumerator.RootAt(pointer) == source.Handle);
+        // The drawing layer lies over the shown window while drawing: the pointer over it is over
+        // what's shown (as it already is for a whole screen), so Focus keeps following it.
+        bool over = area.Contains(pointer) && (source.IsScreen || WindowEnumerator.RootAt(pointer) is var root
+            && (root == source.Handle || _drawingOverlay?.IsOwnWindow(root) == true));
         return (PointerInput.Fraction(pointer, area), over);
     }
 
@@ -2550,6 +2752,9 @@ internal sealed partial class ScpApp : IDisposable
             return;
         }
         if (on == _laserOn) return;
+        // The laser and drawing take turns, as the drawing toolbar's Laser button does: the ink
+        // layer would catch the mouse, so the dot couldn't follow it over a window.
+        if (on && _drawing is not null) StopDrawing();
         _laserOn = on;
         ApplyMarksChange();
         ApplyPictureCursor(force: true); // the laser stands in for the pointer while it's on
@@ -2558,25 +2763,56 @@ internal sealed partial class ScpApp : IDisposable
             _session.Effects?.Laser(null);
             _sentLaser = null;
         }
+        PresenterToolsChanged();
         Message(on ? "Laser pointer on: a red dot follows your mouse over what you show." : "Laser pointer off.", BadgeDot.Accent,
             Button(on ? "Turn it off" : "Turn it on", () => SetLaser(!on), primary: false));
     }
 
-    /// <summary>
-    /// Ctrl+Alt+Shift+D: draw on what is shown, for the TV (FR-71). A see-through layer covers the
-    /// part the audience sees, on your own screen; lines appear on the TV as you draw. Done or Esc
-    /// ends it and clears the drawing from the TV.
-    /// </summary>
-    private void ToggleDrawing()
+    /// <summary>The laser, drawing, its tool or the spotlight changed: the bar's buttons and the quick panel's Draw tile follow.</summary>
+    private void PresenterToolsChanged()
     {
+        UpdateWidget();
+        UpdateQuickPanel();
+    }
+
+    /// <summary>The bar's presenting tools: what works on what's shown, and which are on.</summary>
+    private IReadOnlyList<BarTool> PresenterToolsNow() => PresenterTools.For(new PresenterToolsState(
+        Presenting: _session.State == SessionState.Presenting && _session.Source is not null,
+        OnScreen: _session.Source is { IsOffScreen: false },
+        Drawable: _session.Source is { } source && (!source.IsOffScreen || source.IsBoard && BoardOut),
+        Laser: _laserOn,
+        Drawing: _drawing is not null,
+        Highlighting: IsHighlighting,
+        Spotlight: _spotlightOn,
+        Cropped: _session.Source?.ChosenCrop is not null,
+        CameraAllowed: _session.Source is { IsCamera: false } && _split.Count == 0,
+        CameraOn: CameraInCorner));
+
+    /// <summary>The ink layer came to the front: the bar goes back above it, so its buttons can still be clicked.</summary>
+    private void RaiseWidget()
+    {
+        if (_widget is { IsDisposed: false, Visible: true } widget) WindowEnumerator.RaiseTopMost(widget.Handle);
+    }
+
+    /// <summary>
+    /// Ctrl+Alt+Shift+D ("draw") or Highlight on the bar ("highlight"): draw on what is shown, for
+    /// the TV (FR-71), starting with the pen or the highlighter. A see-through layer covers the part
+    /// the audience sees, on your own screen; lines appear on the TV as you draw. Done or Esc ends
+    /// it and clears the drawing from the TV. While drawing, the same command again stops; the other
+    /// one swaps tools and keeps the lines.
+    /// </summary>
+    private void ToggleDrawing(InkTool tool = InkTool.Pen)
+    {
+        bool highlighter = tool == InkTool.Highlighter;
         if (_drawing is not null)
         {
-            StopDrawing();
+            if (_drawingOverlay is { } open && PresenterTools.Step(drawing: true, open.Tool, tool) == DrawStep.SwitchTool) open.SetTool(tool); // the bar follows through ToolChanged
+            else StopDrawing();
             return;
         }
         if (_session.State != SessionState.Presenting || _session.Source is not { } source)
         {
-            Message("Show something first, then draw on it.");
+            Message(highlighter ? "Show something first, then highlight part of it." : "Show something first, then draw on it.");
             return;
         }
         if (source.IsOffScreen && !(source.IsBoard && BoardOut))
@@ -2584,14 +2820,15 @@ internal sealed partial class ScpApp : IDisposable
             Message("Drawing works on windows, screens and the whiteboard: a camera's picture, a picture file or a video isn't on your screen to draw over.");
             return;
         }
+        string verb = highlighter ? "highlight part of it" : "draw on it";
         if (source.IsWindow && WindowEnumerator.IsMinimized(source.Handle))
         {
-            Message($"Restore “{Shorten(source.Title, 40)}” first, then draw on it.");
+            Message($"Restore “{Shorten(source.Title, 40)}” first, then {verb}.");
             return;
         }
         if (DrawingGeometry() is null)
         {
-            Message("Move the window onto your own screen first, then draw on it.");
+            Message($"Move the window onto your own screen first, then {verb}.");
             return;
         }
         if (_laserOn) SetLaser(false);
@@ -2599,14 +2836,21 @@ internal sealed partial class ScpApp : IDisposable
         _drawingSource = source;
         ApplyMarksChange(); // shown the light way: shown again through the helper, which can draw
         var overlay = new DrawingOverlay(_drawing, () => _session.Effects, DrawingGeometry, PresenterScreen()?.Scale ?? 1);
+        overlay.SetTool(tool);
+        overlay.KeepClear = () => _widget is { IsDisposed: false, Visible: true } widget ? widget.Bounds : null; // the toolbar never covers the bar's buttons
         overlay.Closed += (_, _) => Guard(StopDrawing);
         overlay.LaserChosen += (_, _) => Guard(() => SetLaser(true));
+        overlay.ToolChanged += (_, _) => Guard(PresenterToolsChanged);
+        overlay.CameToFront += (_, _) => Guard(RaiseWidget);
         _drawingOverlay = overlay;
         overlay.Show();
         if (_drawing is null) return; // it closed at once (nothing left to draw on)
         _board?.ShowDrawing(true);
+        PresenterToolsChanged();
         if (source.IsBoard) return; // the board says how it works itself
-        Message($"Draw on what you show: the audience sees it as you draw. Press Esc or Done to stop{OrPress("draw")}; that clears the drawing.", BadgeDot.Accent);
+        Message(highlighter
+            ? $"Highlight what you show: the audience sees it as you mark. Press Esc or Done to stop{OrPress("highlight")}; that clears it."
+            : $"Draw on what you show: the audience sees it as you draw. Press Esc or Done to stop{OrPress("draw")}; that clears the drawing.", BadgeDot.Accent);
     }
 
     /// <summary>
@@ -2652,6 +2896,7 @@ internal sealed partial class ScpApp : IDisposable
         if (board) _board?.ShowDrawing(false); // the board keeps its drawing on the TV until it's cleared or put away
         else _session.Effects?.InkClear(); // the drawing goes from the TV too
         UpdatePointerWork();
+        PresenterToolsChanged();
     }
 
     /// <summary>Settings › Where it shows › Zoom.</summary>
@@ -2899,6 +3144,11 @@ internal sealed partial class ScpApp : IDisposable
         if (LeaveOutTaskbar(source) is not { } clear) return; // FR-112: a screen shown small without its taskbar
         source = clear;
         _inset = source;
+        if (source.Camera is { } camera && Settings.CornerCamera != camera.Id)
+        {
+            Settings.CornerCamera = camera.Id; // "My camera" uses this one next time
+            Save();
+        }
         SendOtherHiddenParts(); // its hidden parts are covered from its first frame
         UpdatePrivateAppGuard(); // a never-show app on a screen shown small: black before the small picture is sent
         if (_session.Effects is null) await ReshowAsync(); // shown the light way: again through the helper, which sends the small picture with it
@@ -2909,6 +3159,40 @@ internal sealed partial class ScpApp : IDisposable
         string name = source.Screen is { } s ? s.Name : Shorten(source.Title.Length > 0 ? source.Title : source.AppName, 40);
         Message($"“{name}” shows small in the {InsetLayout.Words(InsetLayout.ParseCorner(Settings.InsetCorner))} corner.", BadgeDot.Accent,
             Button("Take it off", () => RemoveInset(null), primary: false));
+    }
+
+    /// <summary>A camera is the small picture in the corner (MyCamera).</summary>
+    public bool CameraInCorner => _inset is { IsCamera: true };
+
+    /// <summary>
+    /// "My camera" (MyCamera, rev 12): the presenter's camera small in a corner of what's shown, in
+    /// one click, no picking. Again: off. Its corner, size and shape are the small picture's
+    /// (Settings › Where it shows; the tray's "On the TV").
+    /// </summary>
+    private async Task ToggleMyCameraAsync()
+    {
+        if (CameraInCorner)
+        {
+            RemoveInset("Your camera is off.");
+            return;
+        }
+        if (_session.State != SessionState.Presenting || _session.Source is not { } main)
+        {
+            Message("Show something first, then add your camera to it.");
+            return;
+        }
+        if (main.IsCamera)
+        {
+            Message("Your camera is what's shown already.");
+            return;
+        }
+        if (MyCamera.Choose(await Cameras.ListAsync(fresh: true), Settings.CornerCamera) is not { } camera)
+        {
+            Message("No camera was found. Check that it's connected, and that apps may use it in Windows' camera privacy settings.", BadgeDot.Warning,
+                Button("Open camera settings", () => ShellOpen("ms-settings:privacy-webcam"), primary: false));
+            return;
+        }
+        await SetInsetAsync(SourceWindow.ForCamera(camera));
     }
 
     private void RemoveInset(string? why)
@@ -3419,9 +3703,10 @@ internal sealed partial class ScpApp : IDisposable
     private void UpdateStepBack(nint? active)
     {
         if (_quitting || !_session.OutputIsFloating || _session.State != SessionState.Presenting || _session.Source is not { } source
-            || !_session.IsPrivatePreview)
+            || !FloatingStepBack.Applies(_session.IsPrivatePreview, Settings.FloatingOnTop))
         {
             // Not a private preview: it may be shared, so it stays in front (bring it back if it stepped back).
+            // "Keep the window on top" (on by default) keeps a private preview in front too, as it says.
             if (_steppedBack && _session.OutputIsFloating) _session.SetOutputSteppedBack(false);
             _foreground.Stop();
             _steppedBackOutput = 0;
@@ -3486,6 +3771,10 @@ internal sealed partial class ScpApp : IDisposable
         panel.Location = QuickPanelSpot(panel.Size);
         panel.Show();
         panel.Activate();
+        // After a drawing layer or another top-most overlay closes, our process is no longer the
+        // foreground one, so a plain Activate() is refused and the panel closes itself at once (it
+        // hides on deactivation). Force it to the front so it opens on the first click every time.
+        WindowEnumerator.ForceForeground(panel.Handle);
         _ = Motion.SlideIn(panel, panel.LogicalToDeviceUnits(14));
     }
 
@@ -3508,6 +3797,7 @@ internal sealed partial class ScpApp : IDisposable
         ShowAgainTitle = _session.State == SessionState.Off ? Settings.LastSource?.Title : null,
         Zoomed = IsZoomed,
         Drawing = IsDrawing,
+        Highlighting = IsHighlighting,
     };
 
     private QuickPanelHeader QuickPanelHeaderContent()
@@ -3782,6 +4072,7 @@ internal sealed partial class ScpApp : IDisposable
         StopOutputRecordingIfOrphaned();
         RememberLastSource();
         UpdateWidget();
+        UpdatePreview();
         if (_session.FloatingBounds is { } floating && Settings.FloatingWindow?.ToRectangle() != floating)
         {
             Settings.FloatingWindow = WindowBounds.From(floating); // reopen it where the user left it
@@ -3833,6 +4124,9 @@ internal sealed partial class ScpApp : IDisposable
             SessionState.Presenting when s.IsFrozen => new BadgeContent(BadgeDot.Warning, $"{OutputNameCapitalised()} is frozen", "You can scroll and click privately", [goLive, stop]),
             SessionState.Presenting when s.IsSourceMinimized && keepsPicture => new BadgeContent(BadgeDot.Warning, "Window minimised", $"{OutputNameCapitalised()} keeps showing its last picture", [stop]),
             SessionState.Presenting when s.IsSourceMinimized => new BadgeContent(BadgeDot.Warning, "Window minimised", $"{OutputNameCapitalised()} is black until you restore it", [stop]),
+            // Showing part of it: the way back to all of it is right there (a user request).
+            SessionState.Presenting when s.Source?.ChosenCrop is not null => new BadgeContent(BadgeDot.Accent, ShowingText(frozen: false), $"Part of {s.Source.Title} · {s.Source.AppName}",
+                [Button("Show all", RemoveCropAsync), blank, stop]),
             SessionState.Presenting => new BadgeContent(BadgeDot.Accent, ShowingText(frozen: false), $"{s.Source?.Title} · {s.Source?.AppName}", [blank, stop]),
             SessionState.IdleScreen => new BadgeContent(BadgeDot.Hollow, $"{OutputNameCapitalised()} shows a blank screen", "Choose something to show", [pick, stop]),
             _ => null,
@@ -4130,6 +4424,9 @@ internal sealed partial class ScpApp : IDisposable
         _updateTimer.Dispose();
         _foreground.Dispose();
         _titles.Dispose();
+        _addressWait.Dispose();
+        _addressRecheck.Dispose();
+        _addresses?.Dispose();
         _windowChanges.Dispose();
         _picker?.Dispose();
         _hotkeys.Dispose();
@@ -4137,6 +4434,7 @@ internal sealed partial class ScpApp : IDisposable
         _recording.Dispose();
         _outline.Dispose();
         _widget?.Dispose();
+        _preview?.Dispose();
         _badge.Dispose();
         _tray.Dispose();
         _guard.Dispose();

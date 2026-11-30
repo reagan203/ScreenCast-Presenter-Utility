@@ -27,6 +27,14 @@ For people who download the exe: running it shows "Add to the Start menu and des
 
 `.\tools\install.ps1` copies the exe to `%LOCALAPPDATA%\Programs\ScreenCast Presenter\` (no admin rights needed) and puts a "ScreenCast Presenter" shortcut on the desktop. Run it again to update: it waits until you quit SCP from the tray (it never closes it for you), and the shortcut, settings and start-with-Windows entry all stay. `-Start` starts it afterwards.
 
+## Share (WhatsApp, Teams, email)
+
+```powershell
+.\tools\share.ps1            # runs the unit tests first, like publish.ps1; -SkipTests skips them
+```
+
+Builds the x64 exe and zips it with a plain `How to install.txt` into `ScreenCast Presenter.zip` on the desktop (about 49 MB; `-OutDir` puts it elsewhere, `-NoBuild` reuses the last build). Only the x64 exe goes in so nobody has to choose; Windows 11 on Arm runs it too. Recipients double-click the exe (straight from the zip is fine), click past SmartScreen while it's unsigned, and leave "Add to the Start menu and desktop" on in the welcome window. Don't rename the exe: the first-run install only offers itself for `ScreenCastPresenter.exe`.
+
 ## Sign
 
 ```
